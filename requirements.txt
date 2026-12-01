@@ -1,4 +1,2 @@
-aiogram==3.15.0
+aiogram
 aiohttp
-python-dotenv
-
