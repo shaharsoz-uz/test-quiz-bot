@@ -204,6 +204,16 @@ async def subscription_middleware(handler, event, data):
     if isinstance(event, CallbackQuery) and (event.data or "").startswith("check_subscription_"):
         return await handler(event, data)
 
+    if isinstance(event, Message):
+        chat = event.chat
+    elif isinstance(event, CallbackQuery) and event.message:
+        chat = event.message.chat
+    else:
+        return await handler(event, data)
+
+    if chat.type != "private":
+        return await handler(event, data)
+
     user = getattr(event, "from_user", None)
     if user is None:
         user = getattr(event, "user", None)
@@ -471,6 +481,39 @@ def build_home_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
+def build_creation_back_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="⬅️ Orqaga", callback_data="creation_back")
+    ]])
+
+
+def build_timer_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="10 soniya", callback_data="timer_10"),
+            InlineKeyboardButton(text="15 soniya", callback_data="timer_15"),
+            InlineKeyboardButton(text="20 soniya", callback_data="timer_20"),
+        ],
+        [
+            InlineKeyboardButton(text="25 soniya", callback_data="timer_25"),
+            InlineKeyboardButton(text="30 soniya", callback_data="timer_30"),
+            InlineKeyboardButton(text="35 soniya", callback_data="timer_35"),
+        ],
+        [InlineKeyboardButton(text="40 soniya", callback_data="timer_40")],
+        [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="creation_back")],
+    ])
+
+
+def build_ad_choice_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="✅ Ha, reklama qo‘shish", callback_data="ad_yes"),
+            InlineKeyboardButton(text="❌ Yo‘q, shart emas", callback_data="ad_no"),
+        ],
+        [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="creation_back")],
+    ])
+
+
 @router.callback_query(F.data.startswith("check_subscription_"))
 async def confirm_channel_subscription(call: CallbackQuery):
     membership = await check_channel_subscription(call.from_user.id, force_refresh=True)
@@ -538,6 +581,64 @@ async def start_creation(call: CallbackQuery, state: FSMContext):
     await call.message.edit_text("📝 <b>1-qadam:</b> Test sarlavhasini (nomini) kiriting:\n\n<i>Masalan: Ona tili 1-nazorat ishi</i>")
 
 
+@router.callback_query(F.data == "creation_back")
+async def go_back_in_creation(call: CallbackQuery, state: FSMContext):
+    if call.message is None:
+        await call.answer("Bu tugmani hozir ishlatib bo‘lmaydi.", show_alert=True)
+        return
+
+    current_state = await state.get_state()
+    data = await state.get_data()
+    if current_state not in {
+        CreateTestState.waiting_questions.state,
+        CreateTestState.waiting_keys.state,
+        CreateTestState.waiting_timer.state,
+        CreateTestState.waiting_ad_choice.state,
+        CreateTestState.waiting_ad_content.state,
+    }:
+        await call.answer("Oldingi qadam mavjud emas.", show_alert=True)
+        return
+
+    await call.answer()
+
+    if current_state == CreateTestState.waiting_questions.state:
+        await state.set_state(CreateTestState.waiting_title)
+        await call.message.edit_text(
+            "📝 <b>1-qadam:</b> Test sarlavhasini qayta kiriting:\n\n"
+            f"Hozirgi sarlavha: <b>{data.get('title', '')}</b>"
+        )
+    elif current_state == CreateTestState.waiting_keys.state:
+        await state.update_data(questions=[])
+        await state.set_state(CreateTestState.waiting_questions)
+        await call.message.edit_text(
+            "📋 <b>2-qadam:</b> Savollarni tuzatish uchun hammasini qaytadan yuboring. "
+            "Oldingi savollar tozalandi; savollarni bir nechta xabarga bo‘lib yuborishingiz mumkin. "
+            "Tugatgach, <b>Davom etish</b> tugmasini bosing.",
+            reply_markup=build_creation_back_keyboard(),
+        )
+    elif current_state == CreateTestState.waiting_timer.state:
+        await state.set_state(CreateTestState.waiting_keys)
+        await call.message.edit_text(
+            f"🔑 <b>3-qadam:</b> Jami <b>{len(data.get('questions', []))} ta</b> savol uchun "
+            "to‘g‘ri javoblar kalitini qayta yuboring.\n\n"
+            "<i>Namuna 1:</i> <code>1-B, 2-C, 3-A...</code>\n"
+            "<i>Namuna 2:</i> <code>BCA...</code>",
+            reply_markup=build_creation_back_keyboard(),
+        )
+    elif current_state == CreateTestState.waiting_ad_choice.state:
+        await state.set_state(CreateTestState.waiting_timer)
+        await call.message.edit_text(
+            "⏱ <b>4-qadam:</b> Har bir savol uchun qancha vaqt berilsin?",
+            reply_markup=build_timer_keyboard(),
+        )
+    elif current_state == CreateTestState.waiting_ad_content.state:
+        await state.set_state(CreateTestState.waiting_ad_choice)
+        await call.message.edit_text(
+            "📢 <b>5-qadam:</b> Har bir test savoli orasida reklama yoki eslatma chiqsinmi?",
+            reply_markup=build_ad_choice_keyboard(),
+        )
+
+
 @router.message(CreateTestState.waiting_title)
 async def get_title(message: Message, state: FSMContext):
     await state.update_data(title=message.text.strip())
@@ -555,7 +656,8 @@ async def get_title(message: Message, state: FSMContext):
         "A) 10\n"
         "B) 11\n"
         "C) 12\n"
-        "D) 13</code>"
+        "D) 13</code>",
+        reply_markup=build_creation_back_keyboard(),
     )
 
 
@@ -568,7 +670,8 @@ async def get_questions(message: Message, state: FSMContext):
         await message.answer(
             "❌ <b>Bu xabardan savol ajratib bo‘lmadi.</b>\n"
             "Savollar raqamlangan (<code>1.</code>) va variantlari (<code>A) B) C) D)</code>) to‘liq ekanini tekshirib, shu bo‘lakni qayta yuboring.\n"
-            f"Avvalgi bo‘laklardan saqlangan savollar: <b>{saved_count}</b> ta."
+            f"Avvalgi bo‘laklardan saqlangan savollar: <b>{saved_count}</b> ta.",
+            reply_markup=build_creation_back_keyboard(),
         )
         return
 
@@ -579,8 +682,9 @@ async def get_questions(message: Message, state: FSMContext):
         InlineKeyboardButton(
             text="➡️ Davom etish — kalitlarga o‘tish",
             callback_data="questions_done",
-        )
-    ]])
+        )],
+        [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="creation_back")]
+    ])
     await message.answer(
         f"✅ Bu xabardan <b>{len(new_questions)} ta</b> savol olindi. Jami <b>{len(questions)} ta</b> savol saqlandi.\n\n"
         "Yana savollar bo‘lsa, keyingi xabarda yuboring. Hammasi tayyor bo‘lsa, quyidagi tugmani bosing:",
@@ -601,7 +705,8 @@ async def finish_questions(call: CallbackQuery, state: FSMContext):
     await call.message.edit_text(
         f"🔑 <b>3-qadam:</b> Jami <b>{len(questions)} ta</b> savol uchun to‘g‘ri javoblar kalitini yuboring.\n\n"
         "<i>Namuna 1:</i> <code>1-B, 2-C, 3-A...</code>\n"
-        "<i>Namuna 2:</i> <code>BCA...</code>"
+        "<i>Namuna 2:</i> <code>BCA...</code>",
+        reply_markup=build_creation_back_keyboard(),
     )
 
 
@@ -614,35 +719,27 @@ async def get_keys(message: Message, state: FSMContext):
     if not keys:
         await message.answer(
             f"❌ <b>Kalitlar soni mos kelmadi!</b>\n"
-            f"Sizda <b>{len(questions)} ta</b> savol bor. Iltimos, aynan {len(questions)} ta harfdan (A, B, C, D) iborat kalitni qayta yuboring:"
+            f"Sizda <b>{len(questions)} ta</b> savol bor. Iltimos, aynan {len(questions)} ta harfdan (A, B, C, D) iborat kalitni qayta yuboring:",
+            reply_markup=build_creation_back_keyboard(),
         )
         return
 
     for idx, correct_idx in enumerate(keys):
         if correct_idx >= len(questions[idx]["options"]):
-            await message.answer(f"❌ {idx + 1}-savolda bunday variant mavjud emas. Kalitni tekshirib qayta yuboring.")
+            await message.answer(
+                f"❌ {idx + 1}-savolda bunday variant mavjud emas. Kalitni tekshirib qayta yuboring.",
+                reply_markup=build_creation_back_keyboard(),
+            )
             return
         questions[idx]["correct_id"] = correct_idx
 
     await state.update_data(questions=questions)
     await state.set_state(CreateTestState.waiting_timer)
 
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="10 soniya", callback_data="timer_10"),
-            InlineKeyboardButton(text="15 soniya", callback_data="timer_15"),
-            InlineKeyboardButton(text="20 soniya", callback_data="timer_20"),
-        ],
-        [
-            InlineKeyboardButton(text="25 soniya", callback_data="timer_25"),
-            InlineKeyboardButton(text="30 soniya", callback_data="timer_30"),
-            InlineKeyboardButton(text="35 soniya", callback_data="timer_35"),
-        ],
-        [
-            InlineKeyboardButton(text="40 soniya", callback_data="timer_40"),
-        ]
-    ])
-    await message.answer("⏱ <b>4-qadam:</b> Har bir savol uchun qancha vaqt berilsin?", reply_markup=kb)
+    await message.answer(
+        "⏱ <b>4-qadam:</b> Har bir savol uchun qancha vaqt berilsin?",
+        reply_markup=build_timer_keyboard(),
+    )
 
 
 @router.callback_query(CreateTestState.waiting_timer, F.data.startswith("timer_"))
@@ -651,15 +748,9 @@ async def get_timer(call: CallbackQuery, state: FSMContext):
     await state.update_data(timer=timer)
     await state.set_state(CreateTestState.waiting_ad_choice)
 
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="✅ Ha, reklama qo‘shish", callback_data="ad_yes"),
-            InlineKeyboardButton(text="❌ Yo‘q, shart emas", callback_data="ad_no"),
-        ]
-    ])
     await call.message.edit_text(
         "📢 <b>5-qadam:</b> Har bir test savoli orasida reklama yoki eslatma chiqsinmi?",
-        reply_markup=kb
+        reply_markup=build_ad_choice_keyboard(),
     )
 
 
@@ -682,7 +773,8 @@ async def finish_without_ad(call: CallbackQuery, state: FSMContext):
 async def ask_ad_content(call: CallbackQuery, state: FSMContext):
     await state.set_state(CreateTestState.waiting_ad_content)
     await call.message.edit_text(
-        "📥 Savollar orasida chiqishi kerak bo‘lgan <b>reklama matnini, havolani (link) yoki rasmni</b> yuboring:"
+        "📥 Savollar orasida chiqishi kerak bo‘lgan <b>reklama matnini, havolani (link) yoki rasmni</b> yuboring:",
+        reply_markup=build_creation_back_keyboard(),
     )
 
 
@@ -831,7 +923,6 @@ async def start_or_resume_quiz(call: CallbackQuery):
             "current_poll_id": None,
             "responses": {},
             "scores": {},
-            "subscription_notified": set(),
         }
     else:
         game["is_running"] = True
@@ -970,25 +1061,6 @@ async def handle_poll_answer(poll_answer: PollAnswer):
 
     user = poll_answer.user
     user_id = user.id
-    membership = await check_channel_subscription(user_id)
-    if membership is not True:
-        if membership is False:
-            notified_users = game.setdefault("subscription_notified", set())
-            if user_id not in notified_users:
-                notified_users.add(user_id)
-                try:
-                    await bot.send_message(
-                        chat_id=chat_id,
-                        text=(
-                            "🔒 Viktorinada qatnashish uchun avval @testlar_borr kanaliga a'zo bo'ling, "
-                            "so'ng “A'zo bo'ldim, tekshirish” tugmasini bosing va pollga qayta javob bering."
-                        ),
-                        reply_markup=build_subscription_keyboard("home"),
-                    )
-                except TelegramAPIError as exc:
-                    logging.error("Obuna haqida guruhga xabar yuborib bo'lmadi: %s", exc)
-        return
-
     elapsed = round(time.time() - info["sent_time"], 2)
     option_ids = tuple(poll_answer.option_ids)
     response_key = (poll_id, user_id)
