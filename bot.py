@@ -229,6 +229,8 @@ async def subscription_middleware(handler, event, data):
         parts = event.text.split(maxsplit=1)
         if len(parts) == 2 and parts[0].split("@", 1)[0] == "/start":
             payload = parts[1]
+    elif isinstance(event, CallbackQuery) and event.data == "create_test":
+        payload = "create_test"
     await send_subscription_prompt(event, payload, check_failed=membership is None)
 
 
@@ -452,6 +454,9 @@ async def cmd_start(message: Message, state: FSMContext):
             await message.answer("❌ Bunday test topilmadi.")
         return
 
+    if message.chat.type != "private":
+        return
+
     if len(args) > 1 and args[1].startswith("start_"):
         test_id = args[1].replace("start_", "")
         test = get_test_from_db(test_id)
@@ -514,8 +519,18 @@ def build_ad_choice_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
+async def require_private_callback(call: CallbackQuery) -> bool:
+    if call.message is None or call.message.chat.type != "private":
+        await call.answer(
+            "Test yaratish faqat bot bilan shaxsiy chatda mumkin.",
+            show_alert=True,
+        )
+        return False
+    return True
+
+
 @router.callback_query(F.data.startswith("check_subscription_"))
-async def confirm_channel_subscription(call: CallbackQuery):
+async def confirm_channel_subscription(call: CallbackQuery, state: FSMContext):
     membership = await check_channel_subscription(call.from_user.id, force_refresh=True)
     if membership is not True:
         message = (
@@ -528,6 +543,19 @@ async def confirm_channel_subscription(call: CallbackQuery):
 
     await call.answer("✅ A'zoligingiz tasdiqlandi!")
     payload = (call.data or "").split("_", 2)[-1]
+    if (
+        payload == "create_test"
+        and call.message
+        and call.message.chat.type == "private"
+    ):
+        await state.clear()
+        await state.set_state(CreateTestState.waiting_title)
+        await call.message.edit_text(
+            "📝 <b>1-qadam:</b> Test sarlavhasini (nomini) kiriting:\n\n"
+            "<i>Masalan: Ona tili 1-nazorat ishi</i>"
+        )
+        return
+
     if payload.startswith("start_"):
         test_id = payload[len("start_"):]
         test = get_test_from_db(test_id)
@@ -576,6 +604,8 @@ async def admin_panel(message: Message):
 
 @router.callback_query(F.data == "create_test")
 async def start_creation(call: CallbackQuery, state: FSMContext):
+    if not await require_private_callback(call):
+        return
     await state.clear()
     await state.set_state(CreateTestState.waiting_title)
     await call.message.edit_text("📝 <b>1-qadam:</b> Test sarlavhasini (nomini) kiriting:\n\n<i>Masalan: Ona tili 1-nazorat ishi</i>")
@@ -583,8 +613,7 @@ async def start_creation(call: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "creation_back")
 async def go_back_in_creation(call: CallbackQuery, state: FSMContext):
-    if call.message is None:
-        await call.answer("Bu tugmani hozir ishlatib bo‘lmaydi.", show_alert=True)
+    if not await require_private_callback(call):
         return
 
     current_state = await state.get_state()
@@ -639,7 +668,7 @@ async def go_back_in_creation(call: CallbackQuery, state: FSMContext):
         )
 
 
-@router.message(CreateTestState.waiting_title)
+@router.message(CreateTestState.waiting_title, F.chat.type == "private")
 async def get_title(message: Message, state: FSMContext):
     await state.update_data(title=message.text.strip())
     await state.set_state(CreateTestState.waiting_questions)
@@ -661,7 +690,7 @@ async def get_title(message: Message, state: FSMContext):
     )
 
 
-@router.message(CreateTestState.waiting_questions)
+@router.message(CreateTestState.waiting_questions, F.chat.type == "private")
 async def get_questions(message: Message, state: FSMContext):
     new_questions = parse_bulk_questions(message.text or "")
     if not new_questions:
@@ -694,6 +723,8 @@ async def get_questions(message: Message, state: FSMContext):
 
 @router.callback_query(CreateTestState.waiting_questions, F.data == "questions_done")
 async def finish_questions(call: CallbackQuery, state: FSMContext):
+    if not await require_private_callback(call):
+        return
     data = await state.get_data()
     questions = data.get("questions", [])
     if not questions:
@@ -710,7 +741,7 @@ async def finish_questions(call: CallbackQuery, state: FSMContext):
     )
 
 
-@router.message(CreateTestState.waiting_keys)
+@router.message(CreateTestState.waiting_keys, F.chat.type == "private")
 async def get_keys(message: Message, state: FSMContext):
     data = await state.get_data()
     questions = data["questions"]
@@ -744,6 +775,8 @@ async def get_keys(message: Message, state: FSMContext):
 
 @router.callback_query(CreateTestState.waiting_timer, F.data.startswith("timer_"))
 async def get_timer(call: CallbackQuery, state: FSMContext):
+    if not await require_private_callback(call):
+        return
     timer = int(call.data.split("_")[1])
     await state.update_data(timer=timer)
     await state.set_state(CreateTestState.waiting_ad_choice)
@@ -756,6 +789,8 @@ async def get_timer(call: CallbackQuery, state: FSMContext):
 
 @router.callback_query(CreateTestState.waiting_ad_choice, F.data == "ad_no")
 async def finish_without_ad(call: CallbackQuery, state: FSMContext):
+    if not await require_private_callback(call):
+        return
     data = await state.get_data()
     test_id = str(uuid.uuid4())[:8]
     save_test_to_db(
@@ -771,6 +806,8 @@ async def finish_without_ad(call: CallbackQuery, state: FSMContext):
 
 @router.callback_query(CreateTestState.waiting_ad_choice, F.data == "ad_yes")
 async def ask_ad_content(call: CallbackQuery, state: FSMContext):
+    if not await require_private_callback(call):
+        return
     await state.set_state(CreateTestState.waiting_ad_content)
     await call.message.edit_text(
         "📥 Savollar orasida chiqishi kerak bo‘lgan <b>reklama matnini, havolani (link) yoki rasmni</b> yuboring:",
@@ -778,7 +815,7 @@ async def ask_ad_content(call: CallbackQuery, state: FSMContext):
     )
 
 
-@router.message(CreateTestState.waiting_ad_content)
+@router.message(CreateTestState.waiting_ad_content, F.chat.type == "private")
 async def save_with_ad(message: Message, state: FSMContext):
     data = await state.get_data()
     test_id = str(uuid.uuid4())[:8]
